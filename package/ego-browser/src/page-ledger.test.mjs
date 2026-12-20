@@ -606,6 +606,14 @@ test("snapshot readers reuse one immutable version and notice replacement, inclu
     updated.pages.p1.refs.refs[0].active = false;
     await writeFile(next, JSON.stringify(updated));
     assert.equal((await latest()).pages.p1.refs.refs[0].active, false);
+    const sameSize = structuredClone(updated);
+    sameSize.pages.p1.refs.refs[0].backendNodeId = 99;
+    assert.equal(
+      JSON.stringify(sameSize).length,
+      JSON.stringify(updated).length,
+    );
+    await writeFile(next, JSON.stringify(sameSize));
+    assert.equal((await latest()).pages.p1.refs.refs[0].backendNodeId, 99);
     await writer.closePage(5, "p1");
     await assert.rejects(reader.getPage(5, "p1", "snapshot"), /closed/);
     await writer.discard(5);
@@ -691,7 +699,8 @@ test("snapshot readers do not read past an inaccessible current version", async 
     };
     const { store } = lockedStore(rootDir, locked);
     await store.addPage(5, "target-a");
-    await store.read(5, "snapshot");
+    const cached = await store.read(5, "snapshot");
+    assert.equal(await store.read(5, "snapshot"), cached);
     locked.path = join(rootDir, "space-5.1.json");
     await assert.rejects(store.read(5, "snapshot"), /EBUSY/);
   });

@@ -1,6 +1,5 @@
 import {
   mkdir,
-  open,
   readFile,
   readdir,
   rm,
@@ -170,7 +169,7 @@ export class PageLedgerStore {
   readonly #now: () => number;
   readonly #remove: (path: string) => Promise<void>;
   readonly #read?: (path: string) => Promise<string>;
-  #snapshot?: { version: string; ledger: PageLedger };
+  #snapshot?: { path: string; raw: string; ledger: PageLedger };
   readonly #sleep: (ms: number) => Promise<unknown>;
   #resolvedBrowserInstanceId?: Promise<string | undefined>;
   #cleanup?: Promise<void>;
@@ -740,37 +739,24 @@ export class PageLedgerStore {
     mode?: "snapshot" | "legacy",
   ): Promise<PageLedger | undefined> {
     let raw: string;
-    let version: string | undefined;
     try {
-      if (mode === "snapshot" && !this.#read) {
-        // Always list and open the newest version. A space can be recreated
-        // with the same sequence number. Stat and read the same open file.
-        const file = await open(path, "r");
-        try {
-          const s = await file.stat({ bigint: true });
-          version = [
-            path,
-            s.dev,
-            s.ino,
-            s.birthtimeNs,
-            s.ctimeNs,
-            s.mtimeNs,
-            s.size,
-          ].join(":");
-          if (this.#snapshot?.version === version) return this.#snapshot.ledger;
-          raw = await file.readFile("utf8");
-        } finally {
-          await file.close();
-        }
-      } else {
-        raw = await (this.#read ? this.#read(path) : readFile(path, "utf8"));
-      }
+      raw = await (this.#read ? this.#read(path) : readFile(path, "utf8"));
     } catch (error) {
       if (error?.code === "ENOENT") return undefined;
       if (LOCKED_CODES.has(error?.code)) {
         throw new LedgerLockedError(path, error);
       }
       throw error;
+    }
+    // Always read and compare file contents: on filesystems with coarse
+    // timestamp ticks and immediate inode reuse (such as ext4 on Linux), a
+    // recreated or same-size replaced version can keep identical stat fields.
+    if (
+      mode === "snapshot" &&
+      this.#snapshot?.path === path &&
+      this.#snapshot.raw === raw
+    ) {
+      return this.#snapshot.ledger;
     }
     let stored: unknown;
     try {
@@ -783,7 +769,7 @@ export class PageLedgerStore {
       return mode === "legacy"
         ? undefined
         : emptyLedger(spaceId, browserInstanceId);
-    if (version) {
+    if (mode === "snapshot") {
       // Share one read-only version. Regular reads and writes still own
       // freshly parsed data, including when another writer wins a conflict.
       for (const page of Object.values(ledger.pages)) {
@@ -791,7 +777,7 @@ export class PageLedgerStore {
         Object.freeze(page);
       }
       Object.values(ledger).forEach(Object.freeze);
-      this.#snapshot = { version, ledger: Object.freeze(ledger) };
+      this.#snapshot = { path, raw, ledger: Object.freeze(ledger) };
     }
     return ledger;
   }
